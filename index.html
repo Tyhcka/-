@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Chat Roulette</title>
+
+<style>
+body {
+    margin: 0;
+    font-family: Arial;
+    background: #0f172a;
+    color: white;
+}
+
+.container {
+    display: flex;
+    height: 100vh;
+}
+
+.video-section {
+    flex: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+}
+
+video {
+    width: 70%;
+    margin: 10px;
+    border-radius: 10px;
+    background: black;
+}
+
+.chat-section {
+    flex: 1;
+    background: #020617;
+    display: flex;
+    flex-direction: column;
+}
+
+#chat {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px;
+}
+
+.input-area {
+    display: flex;
+}
+
+input {
+    flex: 1;
+    padding: 10px;
+}
+
+button {
+    padding: 10px;
+    cursor: pointer;
+}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<div class="video-section">
+    <video id="localVideo" autoplay muted></video>
+    <video id="remoteVideo" autoplay></video>
+
+    <button onclick="startCamera()">Включить камеру</button>
+    <button onclick="nextUser()">NEXT</button>
+</div>
+
+<div class="chat-section">
+    <div id="chat"></div>
+
+    <div class="input-area">
+        <input id="message">
+        <button onclick="sendMessage()">Send</button>
+    </div>
+</div>
+
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+
+<script>
+const socket = io();
+
+let peerConnection;
+let localStream;
+
+const config = {
+    iceServers: [
+        { urls: "stun:stun.l.google.com:19302" }
+    ]
+};
+
+async function startCamera() {
+    localStream = await navigator.mediaDevices.getUserMedia({
+        video: true,
+        audio: true
+    });
+
+    document.getElementById("localVideo").srcObject = localStream;
+}
+
+function resetConnection() {
+    if (peerConnection) {
+        peerConnection.close();
+        peerConnection = null;
+    }
+    document.getElementById("remoteVideo").srcObject = null;
+}
+
+function nextUser() {
+    resetConnection();
+    socket.emit("next");
+}
+
+socket.on("matched", async () => {
+    peerConnection = new RTCPeerConnection(config);
+
+    localStream.getTracks().forEach(track => {
+        peerConnection.addTrack(track, localStream);
+    });
+
+    peerConnection.ontrack = (event) => {
+        document.getElementById("remoteVideo").srcObject = event.streams[0];
+    };
+
+    peerConnection.onicecandidate = (event) => {
+        if (event.candidate) {
+            socket.emit("signal", { candidate: event.candidate });
+        }
+    };
+
+    const offer = await peerConnection.createOffer();
+    await peerConnection.setLocalDescription(offer);
+
+    socket.emit("signal", { offer });
+});
+
+socket.on("signal", async (data) => {
+    if (!peerConnection) {
+        peerConnection = new RTCPeerConnection(config);
+
+        localStream.getTracks().forEach(track => {
+            peerConnection.addTrack(track, localStream);
+        });
+
+        peerConnection.ontrack = (event) => {
+            document.getElementById("remoteVideo").srcObject = event.streams[0];
+        };
+
+        peerConnection.onicecandidate = (event) => {
+            if (event.candidate) {
+                socket.emit("signal", { candidate: event.candidate });
+            }
+        };
+    }
+
+    if (data.offer) {
+        await peerConnection.setRemoteDescription(data.offer);
+        const answer = await peerConnection.createAnswer();
+        await peerConnection.setLocalDescription(answer);
+        socket.emit("signal", { answer });
+    }
+
+    if (data.answer) {
+        await peerConnection.setRemoteDescription(data.answer);
+    }
+
+    if (data.candidate) {
+        await peerConnection.addIceCandidate(data.candidate);
+    }
+});
+
+socket.on("partner-disconnected", () => {
+    resetConnection();
+});
+
+// чат
+function sendMessage() {
+    const input = document.getElementById("message");
+    const msg = input.value;
+
+    if (!msg) return;
+
+    addMessage("Ты: " + msg);
+    socket.emit("chat-message", msg);
+
+    input.value = "";
+}
+
+socket.on("chat-message", (msg) => {
+    addMessage("Собеседник: " + msg);
+});
+
+function addMessage(text) {
+    const chat = document.getElementById("chat");
+    chat.innerHTML += "<div>" + text + "</div>";
+}
+</script>
+
+</body>
+</html>
